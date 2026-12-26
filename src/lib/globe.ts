@@ -96,17 +96,17 @@ const TRAIL_GAP = 0.05;
 const MORPH_GLYPHS = '#@%*+=~-:.$&?/|<>';
 
 /** Light direction, unit length, +y up and +z towards the viewer. */
-const LIGHT_X = -0.5071;
-const LIGHT_Y = 0.5071;
-const LIGHT_Z = 0.6963;
+export const LIGHT_X = -0.5071;
+export const LIGHT_Y = 0.5071;
+export const LIGHT_Z = 0.6963;
 
 /** Halfway vector between the light and the viewer, for the specular highlight. */
-const HALF_X = -0.3204;
-const HALF_Y = 0.3204;
-const HALF_Z = 0.8912;
+export const HALF_X = -0.3204;
+export const HALF_Y = 0.3204;
+export const HALF_Z = 0.8912;
 
 /** Keeps the night side faintly visible. */
-const AMBIENT = 0.15;
+export const AMBIENT = 0.15;
 
 /** Meridians and parallels every 30 degrees. */
 const GRID_STEP = Math.PI / 6;
@@ -205,18 +205,20 @@ interface Layout {
 	label: Uint8Array;
 }
 
-function createLayout(cols: number, rows: number): Layout {
-	const cellCount = cols * rows;
+/** Where the disc sits on a grid, in cells. Other renderers use it to line up with this one. */
+export function discInCells(cols: number, rows: number) {
 	const centerY = (rows - 1) / 2;
 	const radiusY = centerY * 0.9;
+	return { centerX: (cols - 1) / 2, centerY, radiusX: radiusY * CELL_ASPECT, radiusY };
+}
+
+function createLayout(cols: number, rows: number): Layout {
+	const cellCount = cols * rows;
 	const grid: Layout = {
 		cols,
 		rows,
 		cellCount,
-		centerX: (cols - 1) / 2,
-		centerY,
-		radiusX: radiusY * CELL_ASPECT,
-		radiusY,
+		...discInCells(cols, rows),
 		labelCols: Math.ceil(cols / LABEL_SCALE),
 		labelRows: Math.ceil(rows / LABEL_SCALE),
 		normalX: new Float32Array(cellCount),
