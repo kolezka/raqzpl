@@ -4,6 +4,7 @@
 		AXIAL_TILT,
 		DEFAULT_COLS,
 		DEFAULT_ROWS,
+		discInCells,
 		fitGrid,
 		LABEL_SCALE,
 		renderBackdrop,
@@ -14,6 +15,7 @@
 	} from '$lib/globe';
 	import { FramePacer } from '$lib/framePacer';
 	import { createGlyphPainter, type GlyphLayer, type GlyphPainter } from '$lib/glyphGrid';
+	import { createDotPainter, type DotPainter, type DotStyle } from '$lib/dotGlobe';
 
 	interface Props {
 		/** Titles shown in the middle of the globe, one after the other. */
@@ -75,11 +77,25 @@
 		{ blurEm: 1.5, alpha: 0.25 }
 	];
 
+	/**
+	 * Dot globe colours. Light mode runs the globe through `invert(1)` (`--night-filter`),
+	 * so its colour is given inverted: it comes out as dark olive on paper.
+	 */
+	const DOT_DARK: DotStyle = { color: [0.71, 0.95, 0.35], landAlpha: 1, oceanAlpha: 0.14 };
+	const DOT_LIGHT: DotStyle = { color: [0.7, 0.55, 0.92], landAlpha: 1, oceanAlpha: 0.16 };
+
 	/** Grid size. The server uses the default, the browser fits it to the window. */
 	let cols = $state(DEFAULT_COLS);
 	let rows = $state(DEFAULT_ROWS);
 	let probe: HTMLPreElement | undefined = $state();
 	let canvas: HTMLCanvasElement | undefined = $state();
+	let dotCanvas: HTMLCanvasElement | undefined = $state();
+
+	/**
+	 * True while the dot canvas draws the globe surface. The text ocean, land and
+	 * graticule then step aside; satellites and the title stay text.
+	 */
+	let dotted = $state(false);
 
 	/**
 	 * True while the canvas draws the turning globe. The `<pre>` layers carry the
@@ -127,11 +143,24 @@
 		let easedYaw = 0;
 		let pacer = new FramePacer();
 		let painter: GlyphPainter | null = null;
+		let dots: DotPainter | null = null;
+		const lightScheme = window.matchMedia('(prefers-color-scheme: light)');
+		const dotStyle = () => (lightScheme.matches ? DOT_LIGHT : DOT_DARK);
 
 		const dropPainter = () => {
 			live = false;
 			painter?.dispose();
 			painter = null;
+		};
+
+		const dropDots = () => {
+			dotted = false;
+			dots?.dispose();
+			dots = null;
+		};
+
+		const paintDots = () => {
+			dots?.draw({ angle, pitch, roll: AXIAL_TILT }, dotStyle());
 		};
 
 		// The grid covers the whole window: stars reach both edges on a wide screen, and
@@ -152,6 +181,22 @@
 				cellHeight: cell.height,
 				fontPx: parseFloat(getComputedStyle(probe).fontSize)
 			};
+			if (dots) {
+				const disc = discInCells(cols, rows);
+				dots.resize(
+					cols * cellWidth,
+					rows * cell.height,
+					{
+						centerX: (disc.centerX + 0.5) * cellWidth,
+						centerY: (disc.centerY + 0.5) * cell.height,
+						radiusX: disc.radiusX * cellWidth,
+						radiusY: disc.radiusY * cell.height
+					},
+					window.devicePixelRatio
+				);
+				// A resized canvas is blank until it is painted again.
+				if (dotted) paintDots();
+			}
 			if (!painter) return;
 			// The font size follows the window too: `--cell-size` is set in vmin.
 			painter.resize(cols, rows, {
@@ -199,16 +244,21 @@
 			if (!painter) return;
 			const codes = renderGlobeCodes(options);
 			const { cols, rows, labelCols, labelRows } = codes;
+			const surface: GlyphLayer[] = dotted
+				? []
+				: [
+						{ codes: codes.ocean, cols, rows, scale: 1, color: OCEAN_COLOR },
+						{ codes: codes.graticule, cols, rows, scale: 1, color: GRATICULE_COLOR },
+						{ codes: codes.land, cols, rows, scale: 1, color: LAND_COLOR, glows: glow ? LAND_GLOW : [] }
+					];
 			painter.draw([
-				{ codes: codes.ocean, cols, rows, scale: 1, color: OCEAN_COLOR },
-				{ codes: codes.graticule, cols, rows, scale: 1, color: GRATICULE_COLOR },
-				{ codes: codes.land, cols, rows, scale: 1, color: LAND_COLOR, glows: glow ? LAND_GLOW : [] },
+				...surface,
 				{
 					codes: codes.satellites,
 					cols,
 					rows,
 					scale: 1,
-					color: SATELLITE_COLOR,
+					color: dotted ? [...dotStyle().color, SATELLITE_COLOR[3]] : SATELLITE_COLOR,
 					glows: glow ? SATELLITE_GLOW : []
 				},
 				{
@@ -241,6 +291,7 @@
 			seed = cycle;
 			titleProgress = Math.min(1, (elapsed - cycle * swapMs) / morphMs);
 
+			if (dotted) paintDots();
 			if (live) paintCanvas();
 		};
 
@@ -263,16 +314,32 @@
 				clock = 0;
 				seed = 0;
 				titleProgress = 1;
+				dotted = dots !== null;
+				paintDots();
 				titleTimer = window.setInterval(() => {
 					titleIndex = (titleIndex + 1) % titles.length;
 				}, swapMs);
 				return;
 			}
 			live = painter !== null;
+			dotted = dots !== null;
 			startedAt = 0;
 			pacer = new FramePacer();
 			request = requestAnimationFrame(tick);
 		};
+
+		if (dotCanvas) {
+			try {
+				dots = createDotPainter(dotCanvas);
+			} catch (error) {
+				console.warn('Dot globe unavailable, drawing the surface with text', error);
+				dots = null;
+			}
+			dotCanvas.addEventListener('webglcontextlost', (event) => {
+				event.preventDefault();
+				dropDots();
+			});
+		}
 
 		if (canvas && probe) {
 			try {
@@ -294,11 +361,15 @@
 		window.addEventListener('pointermove', onPointerMove, { passive: true });
 		// Restart in the other mode when the user flips the reduced-motion setting.
 		motion.addEventListener('change', start);
+		const onSchemeChange = () => paintDots();
+		lightScheme.addEventListener('change', onSchemeChange);
 		start();
 
 		return () => {
 			stop();
 			dropPainter();
+			dropDots();
+			lightScheme.removeEventListener('change', onSchemeChange);
 			if (fitRequest) cancelAnimationFrame(fitRequest);
 			window.removeEventListener('resize', queueFit);
 			window.removeEventListener('pointermove', onPointerMove);
@@ -313,10 +384,13 @@
 	<pre class="haze" aria-hidden="true">{backdrop.haze}</pre>
 	<pre class="dim-stars" aria-hidden="true">{backdrop.dimStars}</pre>
 	<pre class="bright-stars" aria-hidden="true">{backdrop.brightStars}</pre>
-	{#if !live}
+	<canvas class="dots" aria-hidden="true" hidden={!dotted} bind:this={dotCanvas}></canvas>
+	{#if !live && !dotted}
 		<pre class="ocean" aria-hidden="true">{frame.ocean}</pre>
 		<pre class="graticule" aria-hidden="true">{frame.graticule}</pre>
 		<pre class="land" aria-hidden="true">{frame.land}</pre>
+	{/if}
+	{#if !live}
 		<pre class="satellites" aria-hidden="true">{frame.satellites}</pre>
 		<pre class="label" aria-hidden="true">{frame.label}</pre>
 	{/if}
@@ -431,12 +505,14 @@
 	}
 
 	/* The live globe. Sized by the painter to the same box as the text layers. */
-	.stack > .glyphs {
+	.stack > .glyphs,
+	.stack > .dots {
 		grid-area: 1 / 1;
 		display: block;
 	}
 
-	.stack > .glyphs[hidden] {
+	.stack > .glyphs[hidden],
+	.stack > .dots[hidden] {
 		display: none;
 	}
 
